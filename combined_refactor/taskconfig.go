@@ -22,6 +22,7 @@ type taskConfigUpdate struct {
 	OfficialAutoSpeed  *bool
 	OfficialTargetDC   *string
 	OfficialStopCount  *int
+	OfficialDCQuota    *[]officialDCQuota
 	OfficialSpeedURL   *string
 	NSBScanMode        *string
 	NSBThreads         *int
@@ -103,6 +104,9 @@ func saveTaskConfigFields(path string, update taskConfigUpdate) error {
 	}
 	if update.OfficialStopCount != nil {
 		set("offstop", *update.OfficialStopCount)
+	}
+	if update.OfficialDCQuota != nil {
+		set("offdcquota", *update.OfficialDCQuota)
 	}
 	if update.OfficialSpeedURL != nil {
 		set("offurl", *update.OfficialSpeedURL)
@@ -287,6 +291,19 @@ func validateTaskConfigUpdate(update *taskConfigUpdate) error {
 	}
 	if update.OfficialStopCount != nil && (*update.OfficialStopCount < 0 || *update.OfficialStopCount > 1000000) {
 		return fmt.Errorf("官方提前结束数量必须在 0-1000000 之间")
+	}
+	if update.OfficialDCQuota != nil {
+		if err := validateOfficialDCQuotas(*update.OfficialDCQuota); err != nil {
+			return err
+		}
+		normalized := make([]officialDCQuota, 0, len(*update.OfficialDCQuota))
+		for _, quota := range *update.OfficialDCQuota {
+			normalized = append(normalized, officialDCQuota{
+				DC:    normalizeOfficialTargetDC(quota.DC),
+				Count: quota.Count,
+			})
+		}
+		update.OfficialDCQuota = &normalized
 	}
 	if update.NSBResultLimit != nil && *update.NSBResultLimit < 0 {
 		return fmt.Errorf("非标扫描合格数量必须是非负整数")

@@ -38,6 +38,7 @@ COPY LICENSE /app/LICENSE
 RUN chmod 0755 /app/cfdata /app/docker-entrypoint.sh
 
 ENV HOME=/data \
+    TZ=Asia/Shanghai \
     CFDATA_HEALTHCHECK_HOST=127.0.0.1 \
     CFDATA_HEALTHCHECK_PORT=13335
 

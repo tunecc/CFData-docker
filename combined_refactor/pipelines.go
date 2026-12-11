@@ -21,6 +21,7 @@ type officialFlowOptions struct {
 	scanMode    string
 	targetDC    string
 	stopCount   int
+	dcQuotas    []officialDCQuota
 	libraryIPs  []string
 	fromLibrary bool
 	// 自动测速（扫描 → 详细测试 → 批量测速）；Web 路径由前端开关决定，
@@ -87,10 +88,20 @@ func runOfficialTaskFlow(ctx context.Context, session *appSession, opts official
 	// 拥塞期失败的扫描/测试/测速可按预算复核一次；预算在扫描入口按候选数初始化
 	stopNetHealth := startScanNetHealth()
 	defer stopNetHealth()
-	if opts.fromLibrary {
-		runOfficialTaskWithPool(ctx, session, opts.libraryIPs, opts.threads, opts.port, opts.delay, scanMode, opts.targetDC, opts.stopCount, true)
+	quotas := normalizeOfficialDCQuotas(opts.dcQuotas)
+	quotaMode := len(quotas) > 0
+	if quotaMode {
+		// 配额模式：所有配置 DC 都在库中时用库 IP 并集，否则回退全量候选池并按 DC 过滤（D8/约束）。
+		if ips, ok := officialQuotaLibraryIPs(opts.ipType, quotas); ok {
+			session.sendWSMessage("log", "数据中心配额全部命中数据中心库，使用库内 IP 并集扫描")
+			runOfficialTaskWithPool(ctx, session, ips, opts.threads, opts.port, opts.delay, scanMode, "", 0, quotas, true)
+		} else {
+			runOfficialTask(ctx, session, opts.ipType, opts.threads, opts.port, opts.delay, scanMode, "", 0, quotas)
+		}
+	} else if opts.fromLibrary {
+		runOfficialTaskWithPool(ctx, session, opts.libraryIPs, opts.threads, opts.port, opts.delay, scanMode, opts.targetDC, opts.stopCount, nil, true)
 	} else {
-		runOfficialTask(ctx, session, opts.ipType, opts.threads, opts.port, opts.delay, scanMode, opts.targetDC, opts.stopCount)
+		runOfficialTask(ctx, session, opts.ipType, opts.threads, opts.port, opts.delay, scanMode, opts.targetDC, opts.stopCount, nil)
 	}
 	if ctx.Err() != nil {
 		err := ctx.Err()
@@ -98,8 +109,9 @@ func runOfficialTaskFlow(ctx context.Context, session *appSession, opts official
 		return err
 	}
 
-	// 自动测速关闭且无需导出时：仅扫描（与原 Web 内联行为一致）
-	if !opts.autoSpeed && !opts.exportAndUpload {
+	// 自动测速关闭且无需导出时：仅扫描（与原 Web 内联行为一致）。
+	// 配额模式例外：扫描后仍需按配置 DC 自动执行详细测试（D7）。
+	if !quotaMode && !opts.autoSpeed && !opts.exportAndUpload {
 		opts.done(nil)
 		return nil
 	}
@@ -113,22 +125,6 @@ func runOfficialTaskFlow(ctx context.Context, session *appSession, opts official
 		return err
 	}
 
-	// 调度路径 cfg.dc 可能是小写/带空格：与旧管线一致做规范化
-	dc := normalizeOfficialTargetDC(opts.targetDC)
-	if dc == "" {
-		dc = pickBestDataCenter(scanResults)
-		session.sendWSMessage("log", "自动选择数据中心: "+dc)
-	}
-	if dc == "" {
-		if opts.exportAndUpload {
-			// 无数据中心：仅输出扫描结果（原 CLI 管线语义）
-			err := writeCLIExportAndMaybeUpload(opts.cfg, applyCLIExportFilters(opts.cfg, officialScanRows(scanResults, scanMode), opts.cfg.speedMin), nil, "official-scan")
-			opts.done(err)
-			return err
-		}
-		opts.done(nil)
-		return nil
-	}
 	if ctx.Err() != nil {
 		err := ctx.Err()
 		opts.done(err)
@@ -139,7 +135,28 @@ func runOfficialTaskFlow(ctx context.Context, session *appSession, opts official
 	session.testMutex.Lock()
 	session.testResults = nil
 	session.testMutex.Unlock()
-	runDetailedTest(ctx, session, dc, opts.speedPort, opts.delay, scanMode, true)
+	if quotaMode {
+		// 配额模式：详细测试覆盖全部配置 DC，不再等待用户点选（D7）。
+		runDetailedTestForDCs(ctx, session, officialQuotaDCs(quotas), opts.speedPort, opts.delay, scanMode, true, quotas)
+	} else {
+		// 调度路径 cfg.dc 可能是小写/带空格：与旧管线一致做规范化
+		dc := normalizeOfficialTargetDC(opts.targetDC)
+		if dc == "" {
+			dc = pickBestDataCenter(scanResults)
+			session.sendWSMessage("log", "自动选择数据中心: "+dc)
+		}
+		if dc == "" {
+			if opts.exportAndUpload {
+				// 无数据中心：仅输出扫描结果（原 CLI 管线语义）
+				err := writeCLIExportAndMaybeUpload(opts.cfg, applyCLIExportFilters(opts.cfg, officialScanRows(scanResults, scanMode), opts.cfg.speedMin), nil, "official-scan")
+				opts.done(err)
+				return err
+			}
+			opts.done(nil)
+			return nil
+		}
+		runDetailedTest(ctx, session, dc, opts.speedPort, opts.delay, scanMode, true)
+	}
 	if ctx.Err() != nil {
 		err := ctx.Err()
 		opts.done(err)
@@ -151,7 +168,7 @@ func runOfficialTaskFlow(ctx context.Context, session *appSession, opts official
 	session.testMutex.Unlock()
 
 	if opts.autoSpeed {
-		if opts.speedLimit <= 0 {
+		if !quotaMode && opts.speedLimit <= 0 {
 			session.sendWSMessage("log", "官方测速已关闭（测速结果数量为 0），仅保留详细测试结果")
 		} else if len(results) == 0 {
 			session.sendWSMessage("log", "没有可用的详细测试结果，跳过测速")
@@ -160,7 +177,11 @@ func runOfficialTaskFlow(ctx context.Context, session *appSession, opts official
 			if speedURL == "" || isAutoSpeedURL(speedURL) {
 				speedURL = speedTestURL
 			}
-			runOfficialSpeedBatch(ctx, session, opts.speedPort, speedURL, opts.speedLimit, opts.speedMin, opts.bandwidth, results, false)
+			if quotaMode {
+				runOfficialSpeedBatchWithQuotas(ctx, session, opts.speedPort, speedURL, opts.speedLimit, opts.speedMin, opts.bandwidth, results, false, quotas)
+			} else {
+				runOfficialSpeedBatch(ctx, session, opts.speedPort, speedURL, opts.speedLimit, opts.speedMin, opts.bandwidth, results, false)
+			}
 		}
 		// 测速在产出任何结果之前被取消时补传延迟筛选结果（仅 Web 路径；
 		// 调度路径由导出收尾统一上传，避免重复）
@@ -183,7 +204,11 @@ func runOfficialTaskFlow(ctx context.Context, session *appSession, opts official
 		allRows := officialResultRows(scanResults, results, scanMode)
 		var r2Rows []cliResultRow
 		if len(results) > 0 {
-			r2Rows = scheduledR2Rows(allRows, opts.speedLimit > 0, opts.speedMin, opts.speedLimit)
+			if quotaMode {
+				r2Rows = scheduledR2QuotaRows(allRows, true, opts.speedMin, quotas)
+			} else {
+				r2Rows = scheduledR2Rows(allRows, opts.speedLimit > 0, opts.speedMin, opts.speedLimit)
+			}
 		}
 		err = writeCLIExportAndMaybeUpload(opts.cfg, applyCLIExportFilters(opts.cfg, allRows, opts.speedMin), r2Rows, "official")
 	}

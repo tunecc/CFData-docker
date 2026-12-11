@@ -278,22 +278,20 @@
                     </div>
                     <span class="cfg-label-hint" id="officialScanModeHint">仅测量 TCP 握手延迟，不同模式数据不可互相比较</span>
                 </div>
-                <div class="cfg-field">
-                    <span class="cfg-label">数据中心</span>
-                    <div class="cfg-ctrl">
-                        <select id="officialDcSelect" onchange="syncOfficialDcSelection()">
-                            <option value="">全部</option>
-                            <option value="__manual__">手动输入其他代码</option>
-                        </select>
+                <div class="cfg-field full-width">
+                    <div class="cfg-label-row">
+                        <span class="cfg-label">数据中心配额</span>
+                        <button class="mini-action-btn" type="button" onclick="addOfficialQuotaRow()">添加数据中心</button>
                     </div>
-                    <span class="cfg-label-hint">从数据中心库选择只扫描某个地区；「全部」扫描全部候选</span>
-                </div>
-                <div class="cfg-field hidden" id="officialDcManualRow">
-                    <span class="cfg-label">数据中心代码</span>
-                    <div class="cfg-ctrl">
-                        <input id="officialTargetDC" type="text" value="" placeholder="例如 HKG">
+                    <datalist id="officialDcLibraryList"></datalist>
+                    <div class="official-quota-head">
+                        <span>数据中心</span>
+                        <span>合格 IP 条数</span>
+                        <span></span>
                     </div>
-                    <span class="cfg-label-hint">手动输入数据中心代码（例如 HKG），仍使用全量候选池并按该数据中心过滤</span>
+                    <div class="official-quota-list" id="officialQuotaRows"></div>
+                    <div class="official-quota-empty" id="officialQuotaEmpty">未配置配额：扫描全部候选并自动选择最佳数据中心</div>
+                    <span class="cfg-label-hint">每行指定一个数据中心和该数据中心要产出的合格 IP 条数（1–100000）；扫描按行分别收集并提前停止，详细测试覆盖全部行。留空时保持原有「全部候选」行为。</span>
                 </div>
                 <div class="cfg-field full-width">
                     <div class="cfg-label-row">
@@ -304,13 +302,6 @@
                     </div>
                     <span class="cfg-status-chip" id="officialDcLibraryStatus">尚未扫描</span>
                     <span class="cfg-label-hint">数据中心库保存在 /data，重建容器后仍保留</span>
-                </div>
-                <div class="cfg-field">
-                    <span class="cfg-label">提前结束数量</span>
-                    <div class="cfg-ctrl">
-                        <input id="officialStopCount" type="number" value="20" min="0" placeholder="默认 20，0 不早停">
-                    </div>
-                    <span class="cfg-label-hint">仅当选定具体数据中心时生效：收集到该数量的目标数据中心 IP 后停止派发扫描任务（已扫描到的 IP 仍会按「自动测速」设置继续详细测试与测速）；数据中心为「全部」时本项不生效，0 表示扫描全部候选</span>
                 </div>
                     </div>
                 </div>

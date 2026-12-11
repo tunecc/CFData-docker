@@ -36,6 +36,7 @@ type cliConfig struct {
 	resultLimit     int
 	dc              string
 	offStop         int
+	offDCQuota      []officialDCQuota
 	file            string
 	sourceURL       string
 	offURL          string
@@ -69,86 +70,87 @@ type cliConfig struct {
 }
 
 type cliExportConfig struct {
-	ConfigFile    string `json:"-"`
-	Format        string `json:"outformat"`
-	Fields        string `json:"outfields"`
-	Custom        string `json:"outcustom"`
-	V6Bracket     bool   `json:"outv6bracket"`
-	V6BracketSet  bool   `json:"-"`
-	Separator     string `json:"outseparator"`
-	GitHub        bool   `json:"github"`
-	GitHubSet     bool   `json:"-"`
-	GHRepo        string `json:"ghrepo"`
-	GHBranch      string `json:"ghbranch"`
-	GHPath        string `json:"ghpath"`
-	GHMessage     string `json:"ghmessage"`
-	GHToken       string `json:"ghtoken"`
-	GHTokenFile   string `json:"ghtokenfile"`
-	GHUpload      string `json:"ghupload"`
+	ConfigFile   string `json:"-"`
+	Format       string `json:"outformat"`
+	Fields       string `json:"outfields"`
+	Custom       string `json:"outcustom"`
+	V6Bracket    bool   `json:"outv6bracket"`
+	V6BracketSet bool   `json:"-"`
+	Separator    string `json:"outseparator"`
+	GitHub       bool   `json:"github"`
+	GitHubSet    bool   `json:"-"`
+	GHRepo       string `json:"ghrepo"`
+	GHBranch     string `json:"ghbranch"`
+	GHPath       string `json:"ghpath"`
+	GHMessage    string `json:"ghmessage"`
+	GHToken      string `json:"ghtoken"`
+	GHTokenFile  string `json:"ghtokenfile"`
+	GHUpload     string `json:"ghupload"`
 }
 
 type cliFileConfig struct {
-	CLI             bool    `json:"cli"`
-	Mode            string  `json:"mode"`
-	ScanMode        string  `json:"scanmode"`
-	IPType          int     `json:"offiptype"`
-	Threads         int     `json:"offthreads"`
-	NSBThreads      int     `json:"nsbthreads"`
-	Out             string  `json:"out"`
-	SpeedTest       int     `json:"nsbspeedtest"`
-	Progress        bool    `json:"progress"`
-	NoColor         bool    `json:"nocolor"`
-	SkipGeo         bool    `json:"skipgeo"`
-	URL             string  `json:"offurl"`
-	NSBURL          string  `json:"nsburl"`
-	DNS             string  `json:"dns"`
-	Debug           any     `json:"debug"`
-	CompactIPv4     bool    `json:"compactipv4"`
-	TestPort        int     `json:"offport"`
-	Delay           int     `json:"offdelay"`
-	NSBDelay        int     `json:"nsbdelay"`
-	DC              string  `json:"offdc"`
-	OffStop         *int    `json:"offstop"`
-	SpeedLimit      int     `json:"offspeedlimit"`
-	SpeedMin        float64 `json:"offspeedmin"`
-	File            string  `json:"nsbfile"`
-	SourceURL       string  `json:"nsbsourceurl"`
-	NSBFallbackPort int     `json:"nsbfallbackport"`
-	NSBDC           string  `json:"nsbdc"`
-	Relink          bool    `json:"relink"`
-	RelinkHost      string  `json:"relinkhost"`
-	Proxy           string  `json:"proxy"`
-	OutIPType       string  `json:"outiptype"`
-	OutQualified    string  `json:"outqualified"`
-	TLS             bool    `json:"nsbtls"`
-	Compact         bool    `json:"nsbcompact"`
-	ResultLimit     int     `json:"nsbresultlimit"`
-	NSBSpeedMin     float64 `json:"nsbspeedmin"`
-	NSBSpeedLimit   int     `json:"nsbspeedlimit"`
-	SpeedBandwidth  int     `json:"speedbandwidth"`
-	Format          string  `json:"outformat"`
-	Fields          string  `json:"outfields"`
-	Custom          string  `json:"outcustom"`
-	V6Bracket       bool    `json:"outv6bracket"`
-	Separator       string  `json:"outseparator"`
-	OutStartRow     int     `json:"outstartrow"`
-	OutEndRow       int     `json:"outendrow"`
-	GitHub          bool    `json:"github"`
-	GHRepo          string  `json:"ghrepo"`
-	GHBranch        string  `json:"ghbranch"`
-	GHPath          string  `json:"ghpath"`
-	GHMessage       string  `json:"ghmessage"`
-	GHToken         string  `json:"ghtoken"`
-	GHTokenFile     string  `json:"ghtokenfile"`
-	GHUpload        string  `json:"ghupload"`
-	ScheduleEnabled bool    `json:"schedule-enabled"`
-	CronExpression  string  `json:"cron-expression"`
-	CheckInterval   int     `json:"check-interval"`
-	R2Enabled       bool    `json:"r2enabled"`
-	R2WorkerURL     string  `json:"r2workerurl"`
-	R2WorkerToken   string  `json:"r2workertoken"`
-	R2Filename      string  `json:"r2filename"`
-	R2AliasFormat   string  `json:"r2aliasformat"`
+	CLI             bool              `json:"cli"`
+	Mode            string            `json:"mode"`
+	ScanMode        string            `json:"scanmode"`
+	IPType          int               `json:"offiptype"`
+	Threads         int               `json:"offthreads"`
+	NSBThreads      int               `json:"nsbthreads"`
+	Out             string            `json:"out"`
+	SpeedTest       int               `json:"nsbspeedtest"`
+	Progress        bool              `json:"progress"`
+	NoColor         bool              `json:"nocolor"`
+	SkipGeo         bool              `json:"skipgeo"`
+	URL             string            `json:"offurl"`
+	NSBURL          string            `json:"nsburl"`
+	DNS             string            `json:"dns"`
+	Debug           any               `json:"debug"`
+	CompactIPv4     bool              `json:"compactipv4"`
+	TestPort        int               `json:"offport"`
+	Delay           int               `json:"offdelay"`
+	NSBDelay        int               `json:"nsbdelay"`
+	DC              string            `json:"offdc"`
+	OffStop         *int              `json:"offstop"`
+	OffDCQuota      []officialDCQuota `json:"offdcquota"`
+	SpeedLimit      int               `json:"offspeedlimit"`
+	SpeedMin        float64           `json:"offspeedmin"`
+	File            string            `json:"nsbfile"`
+	SourceURL       string            `json:"nsbsourceurl"`
+	NSBFallbackPort int               `json:"nsbfallbackport"`
+	NSBDC           string            `json:"nsbdc"`
+	Relink          bool              `json:"relink"`
+	RelinkHost      string            `json:"relinkhost"`
+	Proxy           string            `json:"proxy"`
+	OutIPType       string            `json:"outiptype"`
+	OutQualified    string            `json:"outqualified"`
+	TLS             bool              `json:"nsbtls"`
+	Compact         bool              `json:"nsbcompact"`
+	ResultLimit     int               `json:"nsbresultlimit"`
+	NSBSpeedMin     float64           `json:"nsbspeedmin"`
+	NSBSpeedLimit   int               `json:"nsbspeedlimit"`
+	SpeedBandwidth  int               `json:"speedbandwidth"`
+	Format          string            `json:"outformat"`
+	Fields          string            `json:"outfields"`
+	Custom          string            `json:"outcustom"`
+	V6Bracket       bool              `json:"outv6bracket"`
+	Separator       string            `json:"outseparator"`
+	OutStartRow     int               `json:"outstartrow"`
+	OutEndRow       int               `json:"outendrow"`
+	GitHub          bool              `json:"github"`
+	GHRepo          string            `json:"ghrepo"`
+	GHBranch        string            `json:"ghbranch"`
+	GHPath          string            `json:"ghpath"`
+	GHMessage       string            `json:"ghmessage"`
+	GHToken         string            `json:"ghtoken"`
+	GHTokenFile     string            `json:"ghtokenfile"`
+	GHUpload        string            `json:"ghupload"`
+	ScheduleEnabled bool              `json:"schedule-enabled"`
+	CronExpression  string            `json:"cron-expression"`
+	CheckInterval   int               `json:"check-interval"`
+	R2Enabled       bool              `json:"r2enabled"`
+	R2WorkerURL     string            `json:"r2workerurl"`
+	R2WorkerToken   string            `json:"r2workertoken"`
+	R2Filename      string            `json:"r2filename"`
+	R2AliasFormat   string            `json:"r2aliasformat"`
 	// 任务通知渠道（Bark / Telegram webhook），凭据不回传前端明文
 	NotifyBarkServer     string `json:"notifybarkserver"`
 	NotifyBarkKey        string `json:"notifybarkkey"`
@@ -674,6 +676,7 @@ func applyCLIFileConfigFields(cfg *cliConfig, fileCfg cliFileConfig, provided ma
 	if !provided["offstop"] {
 		cfg.offStop = resolveOfficialStopCount(fileCfg.OffStop)
 	}
+	cfg.offDCQuota = append([]officialDCQuota(nil), fileCfg.OffDCQuota...)
 	setInt("offspeedlimit", &cfg.speedLimit, fileCfg.SpeedLimit)
 	setFloat("offspeedmin", &cfg.speedMin, fileCfg.SpeedMin)
 	setString("nsbfile", &cfg.file, fileCfg.File)
@@ -755,6 +758,12 @@ func prepareOfficialCLIConfig(cfg *cliConfig) error {
 	}
 	if cfg.offStop < 0 {
 		cfg.offStop = defaultOfficialStopCount
+	}
+	if len(cfg.offDCQuota) > 0 {
+		if err := validateOfficialDCQuotas(cfg.offDCQuota); err != nil {
+			return fmt.Errorf("数据中心配额无效: %w", err)
+		}
+		cfg.offDCQuota = normalizeOfficialDCQuotas(cfg.offDCQuota)
 	}
 	if cfg.speedLimit < 0 {
 		cfg.speedLimit = 0
@@ -922,6 +931,75 @@ func scheduledR2Rows(rows []cliResultRow, speedEnabled bool, speedMin float64, s
 		return rows
 	}
 	return speedUploadRows(rows, speedMin, speedLimit)
+}
+
+// scheduledR2QuotaRows 是配额模式的 R2 行选择：按数据中心上限截取，不使用全局测速数量。
+func scheduledR2QuotaRows(rows []cliResultRow, speedEnabled bool, speedMin float64, quotas []officialDCQuota) []cliResultRow {
+	if !speedEnabled {
+		return capCLIResultRowsByDC(rows, quotas)
+	}
+	return quotaUploadRows(rows, speedMin, quotas)
+}
+
+// quotaUploadRows 返回配额模式下自动上传使用的行：优先速度达标行，按 DC 上限截取；
+// 达标为 0 时回退为每个 DC 按测得速度降序取前 count 条。
+func quotaUploadRows(rows []cliResultRow, speedMin float64, quotas []officialDCQuota) []cliResultRow {
+	qualified := filterCLIResultRowsByQualified(rows, "qualified", speedMin)
+	if len(qualified) > 0 {
+		return capCLIResultRowsByDC(qualified, quotas)
+	}
+	return topQuotaRowsByMeasuredSpeed(rows, quotas)
+}
+
+// capCLIResultRowsByDC 按配额上限截取行；行顺序保持不变。
+func capCLIResultRowsByDC(rows []cliResultRow, quotas []officialDCQuota) []cliResultRow {
+	limits := officialQuotaCounts(quotas)
+	counts := make(map[string]int, len(limits))
+	out := make([]cliResultRow, 0, len(rows))
+	for _, row := range rows {
+		dc := normalizeOfficialTargetDC(row["dc"])
+		limit, ok := limits[dc]
+		if !ok || counts[dc] >= limit {
+			continue
+		}
+		counts[dc]++
+		out = append(out, row)
+	}
+	return out
+}
+
+// topQuotaRowsByMeasuredSpeed 过滤出 Speed 可解析的行，按速度降序（稳定排序）
+// 并按每个数据中心的 count 截取。
+func topQuotaRowsByMeasuredSpeed(rows []cliResultRow, quotas []officialDCQuota) []cliResultRow {
+	limits := officialQuotaCounts(quotas)
+	if len(limits) == 0 {
+		return nil
+	}
+	type speedRow struct {
+		row   cliResultRow
+		speed float64
+	}
+	valid := make([]speedRow, 0, len(rows))
+	for _, row := range rows {
+		if _, ok := limits[normalizeOfficialTargetDC(row["dc"])]; !ok {
+			continue
+		}
+		if speed, ok := parseSpeedMBForSort(row["speed"]); ok {
+			valid = append(valid, speedRow{row: row, speed: speed})
+		}
+	}
+	sort.SliceStable(valid, func(i, j int) bool { return valid[i].speed > valid[j].speed })
+	counts := make(map[string]int, len(limits))
+	out := make([]cliResultRow, 0, len(valid))
+	for _, entry := range valid {
+		dc := normalizeOfficialTargetDC(entry.row["dc"])
+		if counts[dc] >= limits[dc] {
+			continue
+		}
+		counts[dc]++
+		out = append(out, entry.row)
+	}
+	return out
 }
 
 // speedUploadRows 返回自动上传使用的行：存在达标行时保持按阈值筛选；

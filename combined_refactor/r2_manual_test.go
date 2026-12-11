@@ -459,7 +459,7 @@ func TestRunNSBTaskTriggersManualR2Upload(t *testing.T) {
 // 否则该任务不会有任何 R2 上传（A2 的「未执行测速」场景）。
 func TestOfficialAutoSpeedWithoutLimitKeepsDetailedUpload(t *testing.T) {
 	html := readFrontendSource(t)
-	want := "deferR2Upload: officialAutoSpeedPending && officialSpeedLimitForAuto() > 0"
+	want := "deferR2Upload: officialAutoSpeedPending && (officialQuotaPending || officialSpeedLimitForAuto() > 0)"
 	if !strings.Contains(html, want) {
 		t.Fatalf("start_test 的 deferR2Upload 必须受测速上限约束，缺少: %q", want)
 	}

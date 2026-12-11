@@ -41,8 +41,8 @@ test('配置面板：emoji 清零', () => {
 
 test('配置面板：保存链路依赖的关键控件 id 保持不变', () => {
     const ids = ['officialIpType', 'officialTestPort', 'officialThreads', 'officialDelay',
-        'officialScanMode', 'officialScanModeHint', 'officialDcSelect', 'officialTargetDC',
-        'officialDcLibraryStatus', 'officialStopCount', 'officialAutoSpeed', 'officialSpeedMin',
+        'officialScanMode', 'officialScanModeHint', 'officialQuotaRows', 'officialQuotaEmpty',
+        'officialDcLibraryList', 'officialDcLibraryStatus', 'officialAutoSpeed', 'officialSpeedMin',
         'officialSpeedLimit', 'speedBandwidth', 'officialSpeedUrlPreset', 'officialSpeedUrl',
         'officialAutoUploadAccount', 'nsbFileInput', 'nsbSourceUrl', 'nsbFallbackPort',
         'nsbThreads', 'nsbDelay', 'nsbResultLimit', 'nsbTls', 'nsbScanMode', 'nsbScanModeHint',

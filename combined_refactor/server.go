@@ -222,10 +222,21 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			if params.Bandwidth < 0 {
 				params.Bandwidth = 0
 			}
-			autoSpeed := params.AutoSpeed && params.OfficialSpeedLimit > 0
+			if err := validateOfficialDCQuotas(params.OfficialDCQuota); err != nil {
+				session.sendWSMessage("error", "数据中心配额无效: "+err.Error())
+				return
+			}
+			dcQuotas := normalizeOfficialDCQuotas(params.OfficialDCQuota)
+			quotaMode := len(dcQuotas) > 0
+			autoSpeed := params.AutoSpeed && (params.OfficialSpeedLimit > 0 || quotaMode)
 			targetDC := normalizeOfficialTargetDC(params.OfficialTargetDC)
 			stopCount := resolveOfficialStopCount(params.OfficialStopCount)
-			fromLibrary := params.OfficialDCFromLib
+			fromLibrary := params.OfficialDCFromLib && !quotaMode
+			if quotaMode {
+				// 配额模式由管线决定使用库 IP 并集或全量候选池，忽略单 DC 参数。
+				targetDC = ""
+				stopCount = 0
+			}
 			taskSession.r2AutoUpload = params.R2AutoUpload
 			var libraryIPs []string
 			if fromLibrary {
@@ -249,6 +260,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				scanMode:    scanMode,
 				targetDC:    targetDC,
 				stopCount:   stopCount,
+				dcQuotas:    dcQuotas,
 				libraryIPs:  libraryIPs,
 				fromLibrary: fromLibrary,
 				autoSpeed:   autoSpeed,
@@ -258,7 +270,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				speedMin:    params.OfficialSpeedMin,
 				bandwidth:   params.Bandwidth,
 			}
-			taskSession.startTaskNamed("官方优选扫描", "official", map[string]interface{}{"ipType": params.IPType, "threads": params.Threads, "port": params.Port, "delay": params.Delay, "scanMode": scanMode, "autoSpeed": autoSpeed, "targetDC": targetDC, "stopCount": stopCount, "fromLibrary": fromLibrary}, func(ctx context.Context, session *appSession) {
+			taskSession.startTaskNamed("官方优选扫描", "official", map[string]interface{}{"ipType": params.IPType, "threads": params.Threads, "port": params.Port, "delay": params.Delay, "scanMode": scanMode, "autoSpeed": autoSpeed, "targetDC": targetDC, "stopCount": stopCount, "dcQuotas": dcQuotas, "fromLibrary": fromLibrary}, func(ctx context.Context, session *appSession) {
 				if err := runOfficialTaskFlow(ctx, session, opts); err != nil && ctx.Err() == nil {
 					session.setFlowFailure(err.Error())
 				}
@@ -319,9 +331,14 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(params.URL) == "" {
 				params.URL = speedTestURL
 			}
+			if err := validateOfficialDCQuotas(params.DCQuota); err != nil {
+				session.sendWSMessage("error", "数据中心配额无效: "+err.Error())
+				return
+			}
+			dcQuotas := normalizeOfficialDCQuotas(params.DCQuota)
 			taskSession.r2AutoUpload = params.R2AutoUpload
-			taskSession.startTaskNamed("官方批量测速", "official", map[string]interface{}{"port": params.Port, "url": params.URL, "speedLimit": params.SpeedLimit, "speedMin": params.SpeedMin, "bandwidth": params.Bandwidth, "skipTested": params.SkipTested}, func(ctx context.Context, session *appSession) {
-				runOfficialSpeedBatch(ctx, session, params.Port, params.URL, params.SpeedLimit, params.SpeedMin, params.Bandwidth, params.Results, params.SkipTested)
+			taskSession.startTaskNamed("官方批量测速", "official", map[string]interface{}{"port": params.Port, "url": params.URL, "speedLimit": params.SpeedLimit, "speedMin": params.SpeedMin, "bandwidth": params.Bandwidth, "skipTested": params.SkipTested, "dcQuotas": dcQuotas}, func(ctx context.Context, session *appSession) {
+				runOfficialSpeedBatchWithQuotas(ctx, session, params.Port, params.URL, params.SpeedLimit, params.SpeedMin, params.Bandwidth, params.Results, params.SkipTested, dcQuotas)
 			})
 		},
 		"start_nsb_task": func(data json.RawMessage) {

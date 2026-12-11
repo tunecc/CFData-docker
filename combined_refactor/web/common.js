@@ -100,6 +100,64 @@
             return s.slice(0, headLen) + '…' + (tailLen > 0 ? s.slice(s.length - tailLen) : '');
         }
 
+        // 官方优选「数据中心配额」：每个数据中心一行，数量为该 DC 要产出的合格 IP 条数。
+        const OFFICIAL_QUOTA_MAX_ROWS = 64;
+        const OFFICIAL_QUOTA_MIN_COUNT = 1;
+        const OFFICIAL_QUOTA_MAX_COUNT = 100000;
+        const OFFICIAL_QUOTA_DEFAULT_COUNT = 20;
+
+        // 规范化配额行（用于保存/启动任务）：去空格、DC 转大写、丢弃空行；保留重复项交给校验报错。
+        function normalizeOfficialQuotaRows(rows) {
+            const out = [];
+            for (const row of Array.isArray(rows) ? rows : []) {
+                const dc = String(row && row.dc != null ? row.dc : '').trim().toUpperCase();
+                if (!dc) continue;
+                const raw = row && row.count != null ? row.count : '';
+                const count = parseInt(raw, 10);
+                out.push({ dc: dc, count: Number.isFinite(count) ? count : 0 });
+            }
+            return out;
+        }
+
+        // 校验配额行：行数、DC 非空/重复、数量范围。返回错误文本，全部合法返回 null。
+        function validateOfficialQuotaRows(rows) {
+            const list = normalizeOfficialQuotaRows(rows);
+            if (list.length > OFFICIAL_QUOTA_MAX_ROWS) {
+                return `数据中心配额最多 ${OFFICIAL_QUOTA_MAX_ROWS} 行`;
+            }
+            const seen = new Set();
+            for (const row of list) {
+                if (seen.has(row.dc)) return `数据中心 ${row.dc} 重复配置`;
+                seen.add(row.dc);
+                if (!Number.isFinite(row.count) || row.count < OFFICIAL_QUOTA_MIN_COUNT || row.count > OFFICIAL_QUOTA_MAX_COUNT) {
+                    return `数据中心 ${row.dc} 的合格 IP 条数必须在 ${OFFICIAL_QUOTA_MIN_COUNT}-${OFFICIAL_QUOTA_MAX_COUNT} 之间`;
+                }
+            }
+            return null;
+        }
+
+        // 旧配置迁移：offdc 非空时迁移为一行配额；offstop <= 0 视为缺省数量。
+        function migrateLegacyOfficialQuota(targetDC, stopCount, defaultCount) {
+            const dc = String(targetDC || '').trim().toUpperCase();
+            if (!dc) return [];
+            const count = parseInt(stopCount, 10);
+            const fallback = Number.isFinite(defaultCount) && defaultCount > 0 ? defaultCount : OFFICIAL_QUOTA_DEFAULT_COUNT;
+            return [{ dc: dc, count: Number.isFinite(count) && count > 0 ? count : fallback }];
+        }
+
+        // 调度状态时间统一按东八区展示，避免依赖浏览器本地时区。
+        function formatScheduleTimeInZone(value, timeZone) {
+            if (!value) return '';
+            const date = new Date(value);
+            if (Number.isNaN(date.getTime())) return value;
+            const zone = timeZone || 'Asia/Shanghai';
+            try {
+                return date.toLocaleString('zh-CN', { hour12: false, timeZone: zone });
+            } catch (err) {
+                return date.toLocaleString('zh-CN', { hour12: false });
+            }
+        }
+
         // 管理面代理连通性测试结果格式化：payload 来自 WS proxy_test_result。
         // 成功 → lvl-ok（含被测代理、出口 IP、地区、延迟、来源）；失败 → lvl-warn（含原因）。
         function formatProxyTestResult(payload) {
@@ -173,6 +231,14 @@ window.R2_ALIAS_NONE_TEMPLATE = R2_ALIAS_NONE_TEMPLATE;
 window.buildR2AliasTemplateFromOrder = buildR2AliasTemplateFromOrder;
 window.qualifiedRateTier = qualifiedRateTier;
 window.truncateMiddle = truncateMiddle;
+window.OFFICIAL_QUOTA_MAX_ROWS = OFFICIAL_QUOTA_MAX_ROWS;
+window.OFFICIAL_QUOTA_MIN_COUNT = OFFICIAL_QUOTA_MIN_COUNT;
+window.OFFICIAL_QUOTA_MAX_COUNT = OFFICIAL_QUOTA_MAX_COUNT;
+window.OFFICIAL_QUOTA_DEFAULT_COUNT = OFFICIAL_QUOTA_DEFAULT_COUNT;
+window.normalizeOfficialQuotaRows = normalizeOfficialQuotaRows;
+window.validateOfficialQuotaRows = validateOfficialQuotaRows;
+window.migrateLegacyOfficialQuota = migrateLegacyOfficialQuota;
+window.formatScheduleTimeInZone = formatScheduleTimeInZone;
 window.TASK_DONE_BROADCAST_KEY = TASK_DONE_BROADCAST_KEY;
 window.buildTaskDoneBroadcast = buildTaskDoneBroadcast;
 window.parseTaskDoneBroadcast = parseTaskDoneBroadcast;

@@ -18,6 +18,17 @@ const defaultOfficialStopCount = 20
 
 type officialScanFunc func(ctx context.Context, ip string, port int, delay int) (*ScanResult, string, string)
 
+const (
+	maxOfficialDCQuotaRows  = 64
+	maxOfficialDCQuotaCount = 100000
+)
+
+// officialDCQuota 表示官方优选模式下单个数据中心的合格 IP 配额。
+type officialDCQuota struct {
+	DC    string `json:"dc"`
+	Count int    `json:"count"`
+}
+
 func normalizeOfficialTargetDC(value string) string {
 	return strings.ToUpper(strings.TrimSpace(value))
 }
@@ -30,6 +41,97 @@ func resolveOfficialStopCount(value *int) int {
 		return defaultOfficialStopCount
 	}
 	return *value
+}
+
+// normalizeOfficialDCQuotas 去除空 DC、统一大写并丢弃重复项（保留首次出现），用于运行时消费。
+func normalizeOfficialDCQuotas(quotas []officialDCQuota) []officialDCQuota {
+	if len(quotas) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(quotas))
+	out := make([]officialDCQuota, 0, len(quotas))
+	for _, quota := range quotas {
+		dc := normalizeOfficialTargetDC(quota.DC)
+		if dc == "" || seen[dc] {
+			continue
+		}
+		seen[dc] = true
+		count := quota.Count
+		if count < 0 {
+			count = 0
+		}
+		out = append(out, officialDCQuota{DC: dc, Count: count})
+	}
+	return out
+}
+
+func validateOfficialDCQuotas(quotas []officialDCQuota) error {
+	if len(quotas) > maxOfficialDCQuotaRows {
+		return fmt.Errorf("数据中心配额最多 %d 行", maxOfficialDCQuotaRows)
+	}
+	seen := make(map[string]bool, len(quotas))
+	for _, quota := range quotas {
+		dc := normalizeOfficialTargetDC(quota.DC)
+		if dc == "" {
+			return fmt.Errorf("数据中心代码不能为空")
+		}
+		if quota.Count < 1 || quota.Count > maxOfficialDCQuotaCount {
+			return fmt.Errorf("数据中心 %s 的合格 IP 条数必须在 1-%d 之间", dc, maxOfficialDCQuotaCount)
+		}
+		if seen[dc] {
+			return fmt.Errorf("数据中心 %s 重复配置", dc)
+		}
+		seen[dc] = true
+	}
+	return nil
+}
+
+func formatOfficialQuotaSummary(quotas []officialDCQuota) string {
+	parts := make([]string, 0, len(quotas))
+	for _, quota := range quotas {
+		parts = append(parts, fmt.Sprintf("%s=%d", quota.DC, quota.Count))
+	}
+	return strings.Join(parts, "、")
+}
+
+func officialQuotaCounts(quotas []officialDCQuota) map[string]int {
+	counts := make(map[string]int, len(quotas))
+	for _, quota := range quotas {
+		counts[normalizeOfficialTargetDC(quota.DC)] = quota.Count
+	}
+	return counts
+}
+
+func officialQuotaDCs(quotas []officialDCQuota) []string {
+	dcs := make([]string, 0, len(quotas))
+	for _, quota := range quotas {
+		dcs = append(dcs, quota.DC)
+	}
+	return dcs
+}
+
+// officialQuotaLibraryIPs 返回所有配置 DC 在数据中心库中的 IP 并集。
+// 任一 DC 在库中缺失或没有 IP 时返回 false，调用方回退到全量候选池。
+func officialQuotaLibraryIPs(ipType int, quotas []officialDCQuota) ([]string, bool) {
+	if len(quotas) == 0 {
+		return nil, false
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, quota := range quotas {
+		ips := libraryIPsForDC(ipType, quota.DC)
+		if len(ips) == 0 {
+			return nil, false
+		}
+		for _, ip := range ips {
+			if seen[ip] {
+				continue
+			}
+			seen[ip] = true
+			out = append(out, ip)
+		}
+	}
+	return out, true
 }
 
 func scanOfficialIP(ctx context.Context, ip string, port int, delay int) (*ScanResult, string, string) {
@@ -329,13 +431,13 @@ func measureHTTPTTFB(ctx context.Context, ip string, port int, effectiveDelay in
 	return ttfb, ""
 }
 
-func runOfficialTask(ctx context.Context, session *appSession, ipType int, scanMaxThreads int, port int, delay int, scanMode string, targetDC string, stopCount int) {
+func runOfficialTask(ctx context.Context, session *appSession, ipType int, scanMaxThreads int, port int, delay int, scanMode string, targetDC string, stopCount int, quotas []officialDCQuota) {
 	ipList, err := officialCandidatePool(ipType)
 	if err != nil {
 		session.sendWSMessage("error", err.Error())
 		return
 	}
-	runOfficialTaskWithPool(ctx, session, ipList, scanMaxThreads, port, delay, scanMode, targetDC, stopCount, false)
+	runOfficialTaskWithPool(ctx, session, ipList, scanMaxThreads, port, delay, scanMode, targetDC, stopCount, quotas, false)
 }
 
 func officialCandidatePool(ipType int) ([]string, error) {
@@ -360,8 +462,13 @@ func officialCandidatePool(ipType int) ([]string, error) {
 	return getRandomIPv4s(ipList), nil
 }
 
-func runOfficialTaskWithPool(ctx context.Context, session *appSession, ipList []string, scanMaxThreads int, port int, delay int, scanMode string, targetDC string, stopCount int, fromLibrary bool) {
+func runOfficialTaskWithPool(ctx context.Context, session *appSession, ipList []string, scanMaxThreads int, port int, delay int, scanMode string, targetDC string, stopCount int, quotas []officialDCQuota, fromLibrary bool) {
 	targetDC = normalizeOfficialTargetDC(targetDC)
+	quotas = normalizeOfficialDCQuotas(quotas)
+	if len(quotas) > 0 {
+		targetDC = ""
+		stopCount = 0
+	}
 	if stopCount < 0 {
 		stopCount = 0
 	}
@@ -382,7 +489,9 @@ func runOfficialTaskWithPool(ctx context.Context, session *appSession, ipList []
 		smartShuffleBySubnet(ipList, spacing, subnetGroupKey, nil)
 		session.sendWSMessage("log", fmt.Sprintf("候选同网段乱序：同 /24 或主域最小间距 %d", spacing))
 	}
-	if targetDC == "" {
+	if len(quotas) > 0 {
+		session.sendWSMessage("log", fmt.Sprintf("开始扫描：%d 条记录（数据中心配额 %s）", len(ipList), formatOfficialQuotaSummary(quotas)))
+	} else if targetDC == "" {
 		session.sendWSMessage("log", fmt.Sprintf("开始扫描：%d 条记录", len(ipList)))
 	} else if stopCount > 0 {
 		session.sendWSMessage("log", fmt.Sprintf("开始扫描：%d 条记录（目标数据中心 %s，收集 %d 个后提前结束）", len(ipList), targetDC, stopCount))
@@ -394,7 +503,7 @@ func runOfficialTaskWithPool(ctx context.Context, session *appSession, ipList []
 	if scanMode == scanModeHTTPing {
 		scanner = scanOfficialHTTP
 	}
-	runOfficialScanCandidatesWithSource(ctx, session, ipList, scanMaxThreads, port, delay, targetDC, stopCount, scanner, fromLibrary)
+	runOfficialScanCandidatesWithQuotas(ctx, session, ipList, scanMaxThreads, port, delay, targetDC, stopCount, quotas, scanner, fromLibrary)
 }
 
 func runOfficialScanCandidates(ctx context.Context, session *appSession, ipList []string, scanMaxThreads int, port int, delay int, targetDC string, stopCount int, scanner officialScanFunc) (bool, bool) {
@@ -402,7 +511,18 @@ func runOfficialScanCandidates(ctx context.Context, session *appSession, ipList 
 }
 
 func runOfficialScanCandidatesWithSource(ctx context.Context, session *appSession, ipList []string, scanMaxThreads int, port int, delay int, targetDC string, stopCount int, scanner officialScanFunc, fromLibrary bool) (bool, bool) {
+	return runOfficialScanCandidatesWithQuotas(ctx, session, ipList, scanMaxThreads, port, delay, targetDC, stopCount, nil, scanner, fromLibrary)
+}
+
+func runOfficialScanCandidatesWithQuotas(ctx context.Context, session *appSession, ipList []string, scanMaxThreads int, port int, delay int, targetDC string, stopCount int, quotas []officialDCQuota, scanner officialScanFunc, fromLibrary bool) (bool, bool) {
 	targetDC = normalizeOfficialTargetDC(targetDC)
+	quotas = normalizeOfficialDCQuotas(quotas)
+	quotaMode := len(quotas) > 0
+	quotaLimits := officialQuotaCounts(quotas)
+	if quotaMode {
+		targetDC = ""
+		stopCount = 0
+	}
 	if stopCount < 0 {
 		stopCount = 0
 	}
@@ -427,11 +547,39 @@ func runOfficialScanCandidatesWithSource(ctx context.Context, session *appSessio
 		}
 	}
 	var matched int64
+	var quotaMutex sync.Mutex
+	matchedByDC := map[string]int{}
+	// shouldStop：配额模式下所有 DC 均收集到目标数量才结束；否则沿用单 DC 早停语义。
 	shouldStop := func() bool {
+		if quotaMode {
+			quotaMutex.Lock()
+			defer quotaMutex.Unlock()
+			for dc, limit := range quotaLimits {
+				if matchedByDC[dc] < limit {
+					return false
+				}
+			}
+			return true
+		}
 		if targetDC == "" || stopCount <= 0 {
 			return false
 		}
 		return atomic.LoadInt64(&matched) >= int64(stopCount)
+	}
+	// acceptResult：配额模式下原子地占用某 DC 的一个名额，达到上限后丢弃后续结果。
+	acceptResult := func(dc string) bool {
+		dc = normalizeOfficialTargetDC(dc)
+		limit, ok := quotaLimits[dc]
+		if !ok {
+			return false
+		}
+		quotaMutex.Lock()
+		defer quotaMutex.Unlock()
+		if matchedByDC[dc] >= limit {
+			return false
+		}
+		matchedByDC[dc]++
+		return true
 	}
 	session.sendWSMessage("scan_progress", map[string]interface{}{
 		"current": 0,
@@ -472,14 +620,20 @@ func runOfficialScanCandidatesWithSource(ctx context.Context, session *appSessio
 			return
 		default:
 		}
-		if targetDC != "" && !strings.EqualFold(strings.TrimSpace(res.DataCenter), targetDC) {
-			return
+		if quotaMode {
+			if !acceptResult(res.DataCenter) {
+				return
+			}
+		} else {
+			if targetDC != "" && !strings.EqualFold(strings.TrimSpace(res.DataCenter), targetDC) {
+				return
+			}
+			atomic.AddInt64(&matched, 1)
 		}
 
 		session.scanMutex.Lock()
 		session.scanResults = append(session.scanResults, *res)
 		session.scanMutex.Unlock()
-		atomic.AddInt64(&matched, 1)
 
 		session.sendWSMessage("scan_result", *res)
 	})
@@ -488,7 +642,29 @@ func runOfficialScanCandidatesWithSource(ctx context.Context, session *appSessio
 	if canceled {
 		session.sendWSMessage("log", "扫描任务已终止，正在整理已扫描到的数据...")
 	} else if stoppedEarly {
-		session.sendWSMessage("log", fmt.Sprintf("已收集到 %d 个 %s 数据中心的 IP，提前结束扫描", atomic.LoadInt64(&matched), targetDC))
+		if quotaMode {
+			quotaMutex.Lock()
+			parts := make([]string, 0, len(quotas))
+			for _, quota := range quotas {
+				parts = append(parts, fmt.Sprintf("%s %d/%d", quota.DC, matchedByDC[quota.DC], quota.Count))
+			}
+			quotaMutex.Unlock()
+			session.sendWSMessage("log", fmt.Sprintf("已按数据中心配额收集完成（%s），提前结束扫描", strings.Join(parts, "、")))
+		} else {
+			session.sendWSMessage("log", fmt.Sprintf("已收集到 %d 个 %s 数据中心的 IP，提前结束扫描", atomic.LoadInt64(&matched), targetDC))
+		}
+	} else if quotaMode {
+		quotaMutex.Lock()
+		short := make([]string, 0, len(quotas))
+		for _, quota := range quotas {
+			if got := matchedByDC[quota.DC]; got < quota.Count {
+				short = append(short, fmt.Sprintf("%s %d/%d", quota.DC, got, quota.Count))
+			}
+		}
+		quotaMutex.Unlock()
+		if len(short) > 0 {
+			session.sendWSMessage("log", fmt.Sprintf("数据中心候选不足：%s（已用尽候选）", strings.Join(short, "、")))
+		}
 	}
 
 	session.scanMutex.Lock()
@@ -498,6 +674,15 @@ func runOfficialScanCandidatesWithSource(ctx context.Context, session *appSessio
 	if resultsCount == 0 {
 		if canceled {
 			session.sendWSMessage("log", "扫描任务已终止，当前没有可整理的有效 IP。")
+			return wasCanceled, stoppedEarly
+		}
+		if quotaMode {
+			dcs := strings.Join(officialQuotaDCs(quotas), "、")
+			if fromLibrary {
+				session.sendWSMessage("error", fmt.Sprintf("数据中心库中 %s 的 IP 均不可用，请更新数据中心库后重试。", dcs))
+			} else {
+				session.sendWSMessage("error", fmt.Sprintf("未在配置的数据中心（%s）找到可用 IP，请调整配额或数据中心后重试。", dcs))
+			}
 			return wasCanceled, stoppedEarly
 		}
 		if targetDC != "" {
@@ -552,22 +737,56 @@ func runOfficialScanCandidatesWithSource(ctx context.Context, session *appSessio
 }
 
 func runDetailedTest(ctx context.Context, session *appSession, selectedDC string, port int, delay int, scanMode string, deferR2Upload bool) {
+	var selectedDCs []string
+	if strings.TrimSpace(selectedDC) != "" {
+		selectedDCs = []string{selectedDC}
+	}
+	runDetailedTestForDCs(ctx, session, selectedDCs, port, delay, scanMode, deferR2Upload, nil)
+}
+
+// runDetailedTestForDCs 对指定数据中心执行详细测试；selectedDCs 为空表示全部 DC。
+// quotas 非空时按数据中心截取到配额数量，并仅测试配置的 DC。
+func runDetailedTestForDCs(ctx context.Context, session *appSession, selectedDCs []string, port int, delay int, scanMode string, deferR2Upload bool, quotas []officialDCQuota) {
+	quotas = normalizeOfficialDCQuotas(quotas)
+	quotaMode := len(quotas) > 0
+	quotaLimits := officialQuotaCounts(quotas)
+	selectedSet := make(map[string]bool, len(selectedDCs))
+	for _, dc := range selectedDCs {
+		if dc = normalizeOfficialTargetDC(dc); dc != "" {
+			selectedSet[dc] = true
+		}
+	}
+	filterAll := len(selectedSet) == 0 && !quotaMode
+
 	var testIPList []string
 	scanByIP := make(map[string]ScanResult)
+	dcCounts := map[string]int{}
 	session.scanMutex.Lock()
 	for _, res := range session.scanResults {
-		if selectedDC == "" || res.DataCenter == selectedDC {
-			testIPList = append(testIPList, res.IP)
-			scanByIP[res.IP] = res
+		dc := normalizeOfficialTargetDC(res.DataCenter)
+		if quotaMode {
+			limit, ok := quotaLimits[dc]
+			if !ok || dcCounts[dc] >= limit {
+				continue
+			}
+			dcCounts[dc]++
+		} else if !filterAll && !selectedSet[dc] {
+			continue
 		}
+		testIPList = append(testIPList, res.IP)
+		scanByIP[res.IP] = res
 	}
 	session.scanMutex.Unlock()
 
+	dcLabel := strings.Join(selectedDCs, "、")
+	if quotaMode {
+		dcLabel = strings.Join(officialQuotaDCs(quotas), "、")
+	}
 	if len(testIPList) == 0 {
-		if strings.TrimSpace(selectedDC) == "" {
+		if dcLabel == "" {
 			session.sendWSMessage("error", "没有找到可测试的 IP 地址")
 		} else {
-			session.sendWSMessage("error", fmt.Sprintf("数据中心 %s 未找到可测试的 IP 地址", selectedDC))
+			session.sendWSMessage("error", fmt.Sprintf("数据中心 %s 未找到可测试的 IP 地址", dcLabel))
 		}
 		return
 	}
@@ -579,7 +798,11 @@ func runDetailedTest(ctx context.Context, session *appSession, selectedDC string
 		session.sendWSMessage("log", fmt.Sprintf("详细测试同网段乱序：同 /24 或主域最小间距 %d", spacing))
 	}
 
-	session.sendWSMessage("log", fmt.Sprintf("开始测试：%s，%d 个 IP", selectedDC, len(testIPList)))
+	if dcLabel == "" {
+		session.sendWSMessage("log", fmt.Sprintf("开始测试：全部数据中心，%d 个 IP", len(testIPList)))
+	} else {
+		session.sendWSMessage("log", fmt.Sprintf("开始测试：%s，%d 个 IP", dcLabel, len(testIPList)))
+	}
 
 	var results []TestResult
 	var resMutex sync.Mutex
@@ -653,6 +876,13 @@ func runDetailedTest(ctx context.Context, session *appSession, selectedDC string
 	}
 
 	sortOfficialTestResults(results)
+	if quotaMode {
+		results = capOfficialTestResultsByDC(results, quotas)
+	}
+	if len(results) == 0 {
+		session.sendWSMessage("error", "详细测试完成，但没有任何 IP 通过延迟测试。")
+		return
+	}
 
 	session.testMutex.Lock()
 	session.testResults = append([]TestResult(nil), results...)
@@ -662,6 +892,23 @@ func runDetailedTest(ctx context.Context, session *appSession, selectedDC string
 	if !deferR2Upload {
 		triggerManualR2Upload(session, officialResultRows(nil, results, scanMode))
 	}
+}
+
+// capOfficialTestResultsByDC 按配额截取详细测试结果；结果需先按质量排序，保证保留每个 DC 最优的若干条。
+func capOfficialTestResultsByDC(results []TestResult, quotas []officialDCQuota) []TestResult {
+	limits := officialQuotaCounts(quotas)
+	counts := make(map[string]int, len(limits))
+	out := make([]TestResult, 0, len(results))
+	for _, res := range results {
+		dc := normalizeOfficialTargetDC(res.DataCenter)
+		limit, ok := limits[dc]
+		if !ok || counts[dc] >= limit {
+			continue
+		}
+		counts[dc]++
+		out = append(out, res)
+	}
+	return out
 }
 
 func formatFailureSummary(title string, counts map[string]int, samples map[string]string) string {

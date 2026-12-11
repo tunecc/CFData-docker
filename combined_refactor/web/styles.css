@@ -967,6 +967,44 @@ h3 {
     min-width: 0;
 }
 .cfg-status-chip--mono { font-family: var(--mono); font-size: 11px; }
+/* 官方优选：数据中心配额编辑器（每行：数据中心 + 合格 IP 条数 + 删除） */
+.official-quota-head,
+.official-quota-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 120px auto;
+    gap: 8px;
+    align-items: center;
+}
+.official-quota-head {
+    grid-column: 1 / -1;
+    font-size: 10.5px;
+    color: var(--muted);
+    padding: 0 2px;
+}
+.official-quota-head span:nth-child(2) { text-align: right; }
+.official-quota-list {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+.official-quota-row input { width: 100%; min-width: 0; }
+.official-quota-row .official-quota-count { text-align: right; }
+.official-quota-row .official-quota-remove { white-space: nowrap; }
+.official-quota-empty {
+    grid-column: 1 / -1;
+    font-size: 11px;
+    color: var(--muted);
+    padding: 6px 8px;
+    border: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);
+    border-radius: 8px;
+    text-align: center;
+}
+@media (max-width: 760px) {
+    .official-quota-head { display: none; }
+    .official-quota-row { grid-template-columns: minmax(0, 1fr) 84px auto; }
+}
 /* 行内提示：ok / info / warn 三档，颜色全部由语义变量 color-mix 派生（双主题自动适配） */
 .cfg-inline-hint {
     grid-column: 1 / -1;

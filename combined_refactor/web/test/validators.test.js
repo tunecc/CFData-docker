@@ -36,14 +36,11 @@ test('测速下限：>10 提示过高、负值 warn', () => {
 });
 
 test('数量上限类：0 有语义说明、负/小数 warn', () => {
-    const stop0 = V.validateConfigField('officialStopCount', '0');
-    assert.equal(stop0.level, 'info');
-    assert.ok(stop0.msg.includes('不提前结束'));
     const limit0 = V.validateConfigField('nsbResultLimit', '0');
     assert.ok(limit0.msg.includes('不限制'));
-    assert.equal(V.validateConfigField('officialStopCount', '20').level, 'ok');
+    assert.equal(V.validateConfigField('nsbResultLimit', '20').level, 'ok');
     assert.equal(V.validateConfigField('nsbResultLimit', '-3').level, 'warn');
-    assert.equal(V.validateConfigField('officialStopCount', '2.5').level, 'warn');
+    assert.equal(V.validateConfigField('nsbResultLimit', '2.5').level, 'warn');
 });
 
 test('检测间隔：<60 分钟建议 ≥2880、0 说明语义', () => {

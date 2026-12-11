@@ -103,6 +103,7 @@ docker inspect --format '{{.State.Health.Status}}' cfdata
 ```
 
 - `cron-expression` 为 5 段标准 Cron，有效时优先；留空或无效时使用 `check-interval`（分钟）。
+- Cron 固定按东八区（`Asia/Shanghai`，UTC+08:00）解析和触发，与宿主机或容器时区无关；不支持 `TZ=` / `CRON_TZ=` 前缀。镜像默认设置 `TZ=Asia/Shanghai`，日志时间与调度时间一致。
 - 也可在 Web 右上角设置菜单的「自动调度 / R2 上传」面板中开关和编辑，保存后立即热更新。
 - 调度扫描完成后固定导出 Sub-Store 目标列表并触发已启用的 R2 上传；空结果跳过上传，失败只记录日志。
 - 需要长期运行请使用 `--restart unless-stopped`（Compose 示例已包含），并确保容器只有一个实例使用该数据卷。

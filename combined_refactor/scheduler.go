@@ -24,6 +24,45 @@ const (
 )
 
 const (
+	scheduleTimezoneName    = "Asia/Shanghai"
+	scheduleTimezoneDisplay = "东八区 (UTC+08:00)"
+)
+
+var scheduleFixedZone = time.FixedZone("UTC+08:00", 8*3600)
+
+// scheduleLocation 固定为东八区：优先加载 IANA 时区，运行环境缺少时区数据时
+// 回退到固定 UTC+08:00，避免调度时刻依赖宿主机/容器的本地时区。
+var scheduleLocation = func() *time.Location {
+	if loc, err := time.LoadLocation(scheduleTimezoneName); err == nil {
+		return loc
+	}
+	return scheduleFixedZone
+}()
+
+var errScheduleTimezoneFixed = fmt.Errorf("调度时区固定为东八区（UTC+08:00），Cron 表达式不能使用 TZ= 或 CRON_TZ= 前缀")
+
+// parseScheduleExpression 按固定东八区解析 Cron；5 段标准语法与描述符沿用
+// robfig/cron，但时区不再取自进程的 time.Local。
+func parseScheduleExpression(expr string) (cron.Schedule, error) {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		return nil, fmt.Errorf("empty cron expression")
+	}
+	upper := strings.ToUpper(trimmed)
+	if strings.HasPrefix(upper, "TZ=") || strings.HasPrefix(upper, "CRON_TZ=") {
+		return nil, errScheduleTimezoneFixed
+	}
+	schedule, err := cron.ParseStandard(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if spec, ok := schedule.(*cron.SpecSchedule); ok {
+		spec.Location = scheduleLocation
+	}
+	return schedule, nil
+}
+
+const (
 	defaultScheduleInterval = 2880 * time.Minute
 	minScheduleInterval     = 60 * time.Minute
 )
@@ -57,7 +96,7 @@ func normalizeSchedulePlan(cfg cliFileConfig) schedulePlan {
 	}
 
 	if expr := strings.TrimSpace(cfg.CronExpression); expr != "" {
-		schedule, err := cron.ParseStandard(expr)
+		schedule, err := parseScheduleExpression(expr)
 		if err == nil {
 			plan.Mode = scheduleCron
 			plan.CronExpression = expr
@@ -126,6 +165,8 @@ type schedulerStatus struct {
 	Mode            string `json:"mode"`
 	CronExpression  string `json:"cronExpression,omitempty"`
 	IntervalMinutes int    `json:"intervalMinutes,omitempty"`
+	Timezone        string `json:"timezone"`
+	TimezoneLabel   string `json:"timezoneLabel"`
 	Warning         string `json:"warning,omitempty"`
 	NextRun         string `json:"nextRun,omitempty"`
 	LastRun         string `json:"lastRun,omitempty"`
@@ -273,7 +314,7 @@ func validateScheduleConfigUpdate(update *scheduleConfigUpdate) error {
 		expr := strings.TrimSpace(*update.CronExpression)
 		update.CronExpression = &expr
 		if expr != "" {
-			if _, err := cron.ParseStandard(expr); err != nil {
+			if _, err := parseScheduleExpression(expr); err != nil {
 				return fmt.Errorf("Cron 表达式无效: %w", err)
 			}
 		}
@@ -678,6 +719,8 @@ func (s *scanScheduler) Status() schedulerStatus {
 		Enabled:        s.plan.Enabled,
 		Mode:           string(s.plan.Mode),
 		CronExpression: s.plan.CronExpression,
+		Timezone:       scheduleTimezoneName,
+		TimezoneLabel:  scheduleTimezoneDisplay,
 		Warning:        s.plan.Warning,
 		Running:        s.running.Load(),
 		LastResult:     s.lastResult,
@@ -686,10 +729,10 @@ func (s *scanScheduler) Status() schedulerStatus {
 		status.IntervalMinutes = int(s.plan.Interval / time.Minute)
 	}
 	if !s.nextRun.IsZero() {
-		status.NextRun = s.nextRun.Format(time.RFC3339)
+		status.NextRun = s.nextRun.In(scheduleLocation).Format(time.RFC3339)
 	}
 	if !s.lastRun.IsZero() {
-		status.LastRun = s.lastRun.Format(time.RFC3339)
+		status.LastRun = s.lastRun.In(scheduleLocation).Format(time.RFC3339)
 	}
 	return status
 }
@@ -782,6 +825,7 @@ func runScheduledScan(configPath string) string {
 				scanMode:        cfg.scanMode,
 				targetDC:        cfg.dc,
 				stopCount:       stopCount,
+				dcQuotas:        cfg.offDCQuota,
 				autoSpeed:       true,
 				speedPort:       cfg.port,
 				speedURL:        speedURL,
@@ -863,26 +907,12 @@ func reloadWebScheduler() {
 }
 
 func describeScheduleApplied(plan schedulePlan, next time.Time) string {
-	timezone := scheduleTimezoneLabel()
+	timezone := scheduleTimezoneDisplay
 	if !plan.Enabled {
 		return fmt.Sprintf("时区 %s，%s", timezone, describeSchedulePlan(plan))
 	}
 	if next.IsZero() {
 		return fmt.Sprintf("时区 %s，%s，下一次触发未安排", timezone, describeSchedulePlan(plan))
 	}
-	return fmt.Sprintf("时区 %s，%s，下一次触发 %s", timezone, describeSchedulePlan(plan), next.Format("2006-01-02 15:04:05"))
-}
-
-func scheduleTimezoneLabel() string {
-	name, offset := time.Now().Zone()
-	sign := "+"
-	if offset < 0 {
-		sign = "-"
-		offset = -offset
-	}
-	utc := fmt.Sprintf("UTC%s%02d:%02d", sign, offset/3600, offset%3600/60)
-	if name == "" || name == fmt.Sprintf("%s%02d", sign, offset/3600) {
-		return utc
-	}
-	return fmt.Sprintf("%s (%s)", name, utc)
+	return fmt.Sprintf("时区 %s，%s，下一次触发 %s", timezone, describeSchedulePlan(plan), next.In(scheduleLocation).Format("2006-01-02 15:04:05"))
 }

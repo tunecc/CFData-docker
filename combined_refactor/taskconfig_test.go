@@ -32,6 +32,53 @@ func readTaskConfigTarget(t *testing.T, path string) map[string]any {
 	return root
 }
 
+func TestSaveTaskConfigFieldsOfficialDCQuota(t *testing.T) {
+	path := writeTaskConfigFile(t, `{"cli":true}`)
+	quotas := []officialDCQuota{{DC: " hkg ", Count: 3}, {DC: "NRT", Count: 2}}
+	emptyDC := ""
+	stop := 0
+	update := taskConfigUpdate{
+		OfficialDCQuota:   &quotas,
+		OfficialTargetDC:  &emptyDC,
+		OfficialStopCount: &stop,
+	}
+	if err := saveTaskConfigFields(path, update); err != nil {
+		t.Fatalf("保存配额失败: %v", err)
+	}
+	target := readTaskConfigTarget(t, path)
+	raw, ok := target["offdcquota"].([]any)
+	if !ok || len(raw) != 2 {
+		t.Fatalf("offdcquota = %#v", target["offdcquota"])
+	}
+	first, _ := raw[0].(map[string]any)
+	if first["dc"] != " hkg " || first["count"] != float64(3) {
+		t.Fatalf("第一行配额 = %#v", raw[0])
+	}
+	if target["offdc"] != "" {
+		t.Fatalf("保存配额时应清空旧 offdc，got %#v", target["offdc"])
+	}
+	if target["offstop"] != float64(0) {
+		t.Fatalf("保存配额时应清空旧 offstop，got %#v", target["offstop"])
+	}
+}
+
+func TestValidateTaskConfigUpdateNormalizesOfficialDCQuota(t *testing.T) {
+	quotas := []officialDCQuota{{DC: " hkg ", Count: 3}}
+	update := taskConfigUpdate{OfficialDCQuota: &quotas}
+	if err := validateTaskConfigUpdate(&update); err != nil {
+		t.Fatalf("合法配额不应报错: %v", err)
+	}
+	if got := (*update.OfficialDCQuota)[0].DC; got != "HKG" {
+		t.Fatalf("DC 未规范化: %q", got)
+	}
+
+	dup := []officialDCQuota{{DC: "HKG", Count: 1}, {DC: "hkg", Count: 2}}
+	bad := taskConfigUpdate{OfficialDCQuota: &dup}
+	if err := validateTaskConfigUpdate(&bad); err == nil {
+		t.Fatal("重复 DC 应被拒绝")
+	}
+}
+
 func TestSaveTaskConfigFieldsRoundtrip(t *testing.T) {
 	path := writeTaskConfigFile(t, `{"cli":true,"offthreads":100,"r2enabled":true}`)
 	threads := 200

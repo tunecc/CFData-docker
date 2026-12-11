@@ -122,6 +122,12 @@ func TestSchedulerCronDoesNotTriggerImmediately(t *testing.T) {
 	if status.NextRun == "" {
 		t.Fatalf("cron status should expose next run time")
 	}
+	if status.Timezone != scheduleTimezoneName || status.TimezoneLabel != scheduleTimezoneDisplay {
+		t.Fatalf("timezone status = %q/%q, want %q/%q", status.Timezone, status.TimezoneLabel, scheduleTimezoneName, scheduleTimezoneDisplay)
+	}
+	if !strings.HasSuffix(status.NextRun, "+08:00") {
+		t.Fatalf("next run must be formatted in UTC+08:00, got %q", status.NextRun)
+	}
 }
 
 func TestSchedulerBusySkipsTrigger(t *testing.T) {
@@ -243,11 +249,26 @@ func TestNormalizeSchedulePlanCronPrecedence(t *testing.T) {
 	if plan.CronSchedule == nil {
 		t.Fatalf("cron plan should have a parsed schedule")
 	}
-	now := time.Date(2026, 10, 28, 3, 0, 0, 0, time.Local)
+	// 2026-10-28 11:00 东八区：下一次 04:00 是 10-29 04:00 东八区 = 10-28 20:00 UTC。
+	now := time.Date(2026, 10, 28, 3, 0, 0, 0, time.UTC)
 	next := plan.CronSchedule.Next(now)
-	want := time.Date(2026, 10, 28, 4, 0, 0, 0, time.Local)
+	want := time.Date(2026, 10, 28, 20, 0, 0, 0, time.UTC)
 	if !next.Equal(want) {
 		t.Fatalf("next = %v, want %v", next, want)
+	}
+	if got := next.In(scheduleLocation).Format("15:04"); got != "04:00" {
+		t.Fatalf("next in schedule timezone = %s, want 04:00", got)
+	}
+}
+
+func TestParseScheduleExpressionRejectsTimezonePrefix(t *testing.T) {
+	for _, expr := range []string{"TZ=Asia/Tokyo 0 4 * * *", "CRON_TZ=UTC 0 4 * * *", "tz=America/New_York 0 4 * * *"} {
+		if _, err := parseScheduleExpression(expr); err == nil {
+			t.Fatalf("expression %q should be rejected: timezone is fixed to UTC+08:00", expr)
+		}
+	}
+	if _, err := parseScheduleExpression("0 4 * * *"); err != nil {
+		t.Fatalf("standard expression should parse: %v", err)
 	}
 }
 
@@ -534,17 +555,17 @@ func TestDescribeScheduleAppliedIncludesTimezoneAndNextRun(t *testing.T) {
 		ScheduleEnabled: true,
 		CronExpression:  "0 4 * * *",
 	})
-	next := time.Date(2026, 10, 28, 4, 0, 0, 0, time.Local)
+	next := time.Date(2026, 10, 28, 4, 0, 0, 0, scheduleLocation)
 	text := describeScheduleApplied(plan, next)
-	if !strings.Contains(text, "UTC+") && !strings.Contains(text, "UTC-") {
-		t.Fatalf("description must include a UTC offset: %q", text)
+	if !strings.Contains(text, "东八区 (UTC+08:00)") {
+		t.Fatalf("description must include the fixed timezone: %q", text)
 	}
 	if !strings.Contains(text, "2026-10-28 04:00:00") {
-		t.Fatalf("description must include next trigger: %q", text)
+		t.Fatalf("description must include next trigger in UTC+08:00: %q", text)
 	}
 
 	disabled := describeScheduleApplied(schedulePlan{Mode: scheduleDisabled}, time.Time{})
-	if (!strings.Contains(disabled, "UTC+") && !strings.Contains(disabled, "UTC-")) || !strings.Contains(disabled, "已关闭") {
+	if !strings.Contains(disabled, "东八区 (UTC+08:00)") || !strings.Contains(disabled, "已关闭") {
 		t.Fatalf("disabled description = %q, want timezone and disabled state", disabled)
 	}
 }

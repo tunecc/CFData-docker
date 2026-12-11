@@ -36,6 +36,7 @@
         let officialSpeedMinValue = 0.1;
         let officialSpeedEnabledForResults = false;
         let officialAutoSpeedPending = false;
+        let officialQuotaPending = false;
         let officialAutoStage = '';
         let officialBatchSpeedRunning = false;
         let nsbBatchSpeedRunning = false;
@@ -56,7 +57,6 @@
         let runningTaskMode = '';
         let runningTaskTab = 'scan';
         let dcLibraryStatusMap = {};
-        let officialDcSelection = '';
         let dcLibraryScanning = false;
         let stopWatchdogTimer = null;
         let cfCountry = '检测失败';
@@ -468,10 +468,11 @@
             el.style.display = '';
         }
 
+        const SCHEDULE_TIME_ZONE = 'Asia/Shanghai';
+        const SCHEDULE_TIME_ZONE_LABEL = '东八区 (UTC+08:00)';
+
         function formatScheduleTime(value) {
-            if (!value) return '';
-            const date = new Date(value);
-            return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
+            return formatScheduleTimeInZone(value, SCHEDULE_TIME_ZONE);
         }
 
         function renderScheduleStatus(payload) {
@@ -487,6 +488,7 @@
                 const minutes = status.intervalMinutes || payload.effectiveIntervalMinutes;
                 parts.push(`每 ${minutes} 分钟`);
             }
+            parts.push('时区: ' + (status.timezoneLabel || SCHEDULE_TIME_ZONE_LABEL));
             if (status.running) parts.push('扫描进行中');
             if (status.nextRun) parts.push('下次: ' + formatScheduleTime(status.nextRun));
             if (status.lastRun) {
@@ -504,6 +506,12 @@
             { label: '月份', title: '月份 (1-12)', min: 1, max: 12 },
             { label: '星期', title: '星期 (0-7，0=周日)', min: 0, max: 7 },
         ];
+
+        const CRON_TIMEZONE_PREFIX_ERROR = '时区固定为东八区（UTC+08:00），不支持 TZ= / CRON_TZ= 前缀';
+
+        function cronTimezonePrefixError(val) {
+            return /^(?:TZ|CRON_TZ)\s*=/i.test((val || '').trim()) ? CRON_TIMEZONE_PREFIX_ERROR : null;
+        }
 
         // 校验单个字段（支持 * 、步进 a/b、区间 a-b、列表逗号分隔）
         function cronValidateSegment(seg, fieldIdx) {
@@ -531,6 +539,8 @@
         // 编辑中：只校验已输入的字段，字段数不足不报错
         function cronValidatePartial(val) {
             if (!val || !val.trim()) return null;
+            const prefixErr = cronTimezonePrefixError(val);
+            if (prefixErr) return prefixErr;
             const parts = val.trim().split(/\s+/);
             for (let i = 0; i < Math.min(parts.length, 5); i++) {
                 for (const seg of parts[i].split(',')) {
@@ -551,6 +561,7 @@
 
         function cronIsValid(expr) {
             if (!expr || !expr.trim()) return false;
+            if (cronTimezonePrefixError(expr)) return false;
             const parts = expr.trim().split(/\s+/);
             if (parts.length !== 5) return false;
             return parts.every((p, i) => p.split(',').every(seg => seg.length > 0 && cronValidateSegment(seg, i) === null));
@@ -797,8 +808,7 @@
                     speedLimit: val('officialSpeedLimit'),
                     speedBandwidth: val('speedBandwidth'),
                     autoSpeed: selVal('officialAutoSpeed'),
-                    targetDC: getOfficialTargetDC(),
-                    stopCount: val('officialStopCount'),
+                    dcQuotas: getOfficialQuotaRows(),
                     speedUrl: resolveSpeedTestUrl('officialSpeedUrl', 'officialSpeedUrlPreset'),
                 },
                 nsb: {
@@ -841,8 +851,7 @@
             setValue('officialSpeedLimit', o.speedLimit);
             setValue('speedBandwidth', o.speedBandwidth);
             setValue('officialAutoSpeed', o.autoSpeed);
-            if (o.targetDC !== undefined && o.targetDC !== null) applyOfficialTargetDCSelection(o.targetDC);
-            setValue('officialStopCount', o.stopCount);
+            applyOfficialQuotaConfig(o.dcQuotas, o.targetDC, o.stopCount);
             setValue('nsbScanMode', n.scanMode);
             setValue('nsbThreads', n.threads);
             setValue('nsbDelay', n.delay);
@@ -940,6 +949,7 @@
             result.official.speedBandwidth = pick(c, ['speedbandwidth']);
             result.official.targetDC = pick(c, ['offdc', 'dc']);
             result.official.stopCount = pick(c, ['offstop']);
+            if (Array.isArray(c.offdcquota)) result.official.dcQuotas = c.offdcquota;
             result.nsb.targetDC = pick(c, ['nsbdc']);
             result.official.speedUrl = pick(c, ['offurl', 'url']);
             result.nsb.speedUrl = pick(c, ['nsburl']);
@@ -1107,8 +1117,10 @@
                 payload.officialSpeedLimit = Math.max(0, parseInt(o.speedLimit, 10) || 0);
                 payload.speedBandwidth = Math.max(0, parseInt(o.speedBandwidth, 10) || 0);
                 payload.officialAutoSpeed = o.autoSpeed === 'on';
-                payload.officialTargetDC = o.targetDC || '';
-                payload.officialStopCount = Math.max(0, parseInt(o.stopCount, 10) || 0);
+                payload.officialDCQuota = o.dcQuotas;
+                // 保存配额后清空旧单 DC 字段，避免下次加载时把已删除的配额迁移回来
+                payload.officialTargetDC = '';
+                payload.officialStopCount = 0;
                 payload.officialSpeedUrl = o.speedUrl || '';
             } else if (scope === 'nsb') {
                 const n = config.nsb;
@@ -1783,7 +1795,10 @@
             setValue('officialDelay', params.delay);
             setValue('officialSpeedLimit', params.speedLimit);
             setValue('officialSpeedMin', params.speedMin);
-            applyOfficialTargetDCSelection(params.dc);
+            if (Array.isArray(params.dcQuotas) && params.dcQuotas.length) {
+                renderOfficialQuotaRows(params.dcQuotas);
+                officialQuotaPending = true;
+            }
             setValue('nsbThreads', params.maxThreads);
             setValue('nsbFallbackPort', params.fallbackPort);
             setValue('nsbResultLimit', params.resultLimit);
@@ -1837,6 +1852,7 @@
             isTaskRunning = false;
             isStoppingTask = false;
             dcLibraryScanning = false;
+            officialQuotaPending = false;
             const dcLibraryBtn = document.getElementById('btnUpdateDcLibrary');
             if (dcLibraryBtn) dcLibraryBtn.disabled = false;
             clearStopWatchdog();
@@ -1864,6 +1880,7 @@
             clearStopWatchdog();
             isStoppingTask = false;
             officialAutoSpeedPending = false;
+            officialQuotaPending = false;
             officialAutoStage = '';
             officialBatchSpeedRunning = false;
             nsbBatchSpeedRunning = false;
@@ -2587,7 +2604,7 @@
             document.getElementById(id).textContent = v;
         }
 
-        function showDCSelection(list) {
+        function showDCSelection(list, readonly = false) {
             dcList = list || [];
             const tbody = document.querySelector('#dcTable tbody');
             tbody.innerHTML = '';
@@ -2596,7 +2613,9 @@
                 const isTesting = currentTestingDC === dc.DataCenter;
                 const lcFactor = getLatencyColorFactor();
                 const latencyColor = getLatencyColor(dc.MinLatency, lcFactor);
-                const btn = isTesting ? `<button class="action-btn" disabled>测试中...</button>` : (isTested ? `<button class="action-btn selected" onclick="selectDC('${dc.DataCenter}')">重新测试</button>` : `<button class="action-btn" onclick="selectDC('${dc.DataCenter}')">选择测试</button>`);
+                const btn = readonly
+                    ? '<span class="cfg-label-hint">自动测试</span>'
+                    : (isTesting ? `<button class="action-btn" disabled>测试中...</button>` : (isTested ? `<button class="action-btn selected" onclick="selectDC('${dc.DataCenter}')">重新测试</button>` : `<button class="action-btn" onclick="selectDC('${dc.DataCenter}')">选择测试</button>`));
                 const tr = `<tr><td><strong>${dc.DataCenter}</strong></td><td>${dc.DCCountry || '-'}</td><td>${dc.City}</td><td>${dc.IPCount}</td><td style="color:${latencyColor}; font-weight:600;">${dc.MinLatency} ms</td><td>${btn}</td></tr>`;
                 tbody.insertAdjacentHTML('beforeend', tr);
             });
@@ -2630,7 +2649,7 @@
             resetProgress();
             progressBox.style.display = 'block';
             showDCSelection(dcList);
-            if (!wsSend({ type: 'start_test', data: { dc, port, delay, scanMode: getScanMode(), deferR2Upload: officialAutoSpeedPending && officialSpeedLimitForAuto() > 0, r2AutoUpload: isR2AutoUploadSelected('officialAutoUploadAccount') } })) {
+            if (!wsSend({ type: 'start_test', data: { dc, port, delay, scanMode: getScanMode(), deferR2Upload: officialAutoSpeedPending && (officialQuotaPending || officialSpeedLimitForAuto() > 0), r2AutoUpload: isR2AutoUploadSelected('officialAutoUploadAccount') } })) {
                 currentTestingDC = '';
                 isTaskRunning = false;
                 showDCSelection(dcList);
@@ -2689,7 +2708,7 @@
         function onTestComplete() {
             if (currentTestingDC) testedDCs.add(currentTestingDC);
             currentTestingDC = '';
-            showDCSelection(dcList);
+            showDCSelection(dcList, officialQuotaPending);
             const status = document.getElementById('currentTestDC');
             status.textContent = '测试完成';
         }
@@ -2818,7 +2837,13 @@
                 return false;
             }
             const cfg = syncOfficialSpeedConfigState();
-            if (cfg.speedLimit <= 0) {
+            const dcQuotas = getOfficialQuotaRows();
+            const quotaError = validateOfficialQuotaRows(dcQuotas);
+            if (quotaError) {
+                showNoticeCard(quotaError);
+                return false;
+            }
+            if (cfg.speedLimit <= 0 && !dcQuotas.length) {
                 if (!auto) showNoticeCard('测速结果上限必须大于 0');
                 else log('官方自动测速已跳过：测速结果上限为 0');
                 return false;
@@ -2840,7 +2865,7 @@
             resetProgress();
             progressBox.style.display = 'block';
             updateBatchSpeedButton();
-            if (!wsSend({ type: 'start_official_speed_batch', data: { ...cfg, skipTested: continued, r2AutoUpload: isR2AutoUploadSelected('officialAutoUploadAccount') } })) {
+            if (!wsSend({ type: 'start_official_speed_batch', data: { ...cfg, skipTested: continued, officialDCQuota: dcQuotas, r2AutoUpload: isR2AutoUploadSelected('officialAutoUploadAccount') } })) {
                 officialBatchSpeedRunning = false;
                 finishRunningTask('✨ 开始扫描与测试');
                 updateBatchSpeedButton();
@@ -3036,94 +3061,106 @@
         }
 
         function renderOfficialDcLibrary() {
-            const select = document.getElementById('officialDcSelect');
-            if (!select) return;
-            const manualRow = document.getElementById('officialDcManualRow');
+            const datalist = document.getElementById('officialDcLibraryList');
             const statusInput = document.getElementById('officialDcLibraryStatus');
             const status = currentDcLibraryStatus();
             const dataCenters = Array.isArray(status.dataCenters) ? status.dataCenters : [];
             const hasLibrary = Number(status.ipCount || 0) > 0;
-            const previous = officialDcSelection;
+            if (datalist) {
+                datalist.innerHTML = '';
+                dataCenters.forEach(dc => {
+                    if (!dc || !dc.colo) return;
+                    const option = document.createElement('option');
+                    option.value = String(dc.colo).toUpperCase();
+                    option.label = formatDcLibraryLabel(dc);
+                    datalist.appendChild(option);
+                });
+            }
+            if (statusInput) {
+                statusInput.textContent = hasLibrary
+                    ? `更新于 ${formatDcLibraryTime(status.updatedAt)} · ${status.dcCount || dataCenters.length} 个数据中心 · ${status.ipCount || 0} 个 IP`
+                    : '尚无数据中心库，请点击右侧按钮更新；配额行仍可手动输入数据中心代码';
+            }
+        }
 
-            select.innerHTML = '';
-            const allOption = document.createElement('option');
-            allOption.value = '';
-            allOption.textContent = '全部';
-            select.appendChild(allOption);
-            dataCenters.forEach(dc => {
-                if (!dc || !dc.colo) return;
-                const option = document.createElement('option');
-                option.value = String(dc.colo).toUpperCase();
-                option.textContent = formatDcLibraryLabel(dc);
-                select.appendChild(option);
-            });
-            const manualOption = document.createElement('option');
-            manualOption.value = '__manual__';
-            manualOption.textContent = '手动输入其他代码';
-            select.appendChild(manualOption);
+        function updateOfficialQuotaEmptyState() {
+            const list = document.getElementById('officialQuotaRows');
+            const empty = document.getElementById('officialQuotaEmpty');
+            if (!list || !empty) return;
+            empty.style.display = list.querySelectorAll('.official-quota-row').length ? 'none' : '';
+        }
 
-            if (!hasLibrary) {
-                officialDcSelection = '';
-                select.value = '';
-                select.disabled = true;
-                if (manualRow) manualRow.classList.add('hidden');
-                if (statusInput) statusInput.textContent = '尚无数据中心库，请点击右侧按钮更新；「全部」仍可直接扫描';
+        function createOfficialQuotaRow(dc = '', count = OFFICIAL_QUOTA_DEFAULT_COUNT) {
+            const list = document.getElementById('officialQuotaRows');
+            if (!list) return;
+            if (list.querySelectorAll('.official-quota-row').length >= OFFICIAL_QUOTA_MAX_ROWS) {
+                showNoticeCard(`数据中心配额最多 ${OFFICIAL_QUOTA_MAX_ROWS} 行`);
                 return;
             }
-
-            select.disabled = false;
-            const validValues = Array.from(select.options).map(option => option.value);
-            if (previous && validValues.includes(previous)) {
-                select.value = previous;
-                officialDcSelection = previous;
-            } else if (previous && previous !== '__manual__') {
-                const manualInput = document.getElementById('officialTargetDC');
-                if (manualInput && !manualInput.value.trim()) manualInput.value = previous;
-                select.value = '__manual__';
-                officialDcSelection = '__manual__';
-            } else {
-                select.value = previous === '__manual__' ? '__manual__' : '';
-                officialDcSelection = select.value;
-            }
-            if (manualRow) manualRow.classList.toggle('hidden', officialDcSelection !== '__manual__');
-            if (statusInput) {
-                statusInput.textContent = `更新于 ${formatDcLibraryTime(status.updatedAt)} · ${status.dcCount || dataCenters.length} 个数据中心 · ${status.ipCount || 0} 个 IP`;
-            }
+            const row = document.createElement('div');
+            row.className = 'official-quota-row';
+            const dcInput = document.createElement('input');
+            dcInput.type = 'text';
+            dcInput.className = 'official-quota-dc';
+            dcInput.setAttribute('list', 'officialDcLibraryList');
+            dcInput.placeholder = '例如 HKG';
+            dcInput.value = String(dc || '').toUpperCase();
+            dcInput.setAttribute('aria-label', '数据中心代码');
+            const countInput = document.createElement('input');
+            countInput.type = 'number';
+            countInput.className = 'official-quota-count';
+            countInput.min = String(OFFICIAL_QUOTA_MIN_COUNT);
+            countInput.max = String(OFFICIAL_QUOTA_MAX_COUNT);
+            countInput.step = '1';
+            countInput.value = String(count || OFFICIAL_QUOTA_DEFAULT_COUNT);
+            countInput.setAttribute('aria-label', '合格 IP 条数');
+            const removeBtn = document.createElement('button');
+            removeBtn.type = 'button';
+            removeBtn.className = 'mini-action-btn official-quota-remove';
+            removeBtn.textContent = '删除';
+            removeBtn.addEventListener('click', () => {
+                row.remove();
+                updateOfficialQuotaEmptyState();
+            });
+            row.appendChild(dcInput);
+            row.appendChild(countInput);
+            row.appendChild(removeBtn);
+            list.appendChild(row);
+            updateOfficialQuotaEmptyState();
         }
 
-        function syncOfficialDcSelection() {
-            const select = document.getElementById('officialDcSelect');
-            if (!select) return;
-            officialDcSelection = select.value || '';
-            const manualRow = document.getElementById('officialDcManualRow');
-            if (manualRow) manualRow.classList.toggle('hidden', officialDcSelection !== '__manual__');
-            if (officialDcSelection === '__manual__') {
-                document.getElementById('officialTargetDC')?.focus();
-            }
+        function addOfficialQuotaRow() {
+            createOfficialQuotaRow('', OFFICIAL_QUOTA_DEFAULT_COUNT);
+            const list = document.getElementById('officialQuotaRows');
+            const last = list?.querySelector('.official-quota-row:last-child .official-quota-dc');
+            if (last) last.focus();
         }
 
-        function applyOfficialTargetDCSelection(value) {
-            const raw = String(value || '').trim().toUpperCase();
-            const manualInput = document.getElementById('officialTargetDC');
-            if (manualInput) manualInput.value = raw;
-            officialDcSelection = '';
-            if (raw) {
-                const status = currentDcLibraryStatus();
-                const inLibrary = (status.dataCenters || []).some(dc => String(dc.colo || '').toUpperCase() === raw);
-                officialDcSelection = inLibrary ? raw : '__manual__';
-            }
-            renderOfficialDcLibrary();
+        function renderOfficialQuotaRows(rows) {
+            const list = document.getElementById('officialQuotaRows');
+            if (!list) return;
+            list.innerHTML = '';
+            normalizeOfficialQuotaRows(rows).forEach(row => createOfficialQuotaRow(row.dc, row.count));
+            updateOfficialQuotaEmptyState();
         }
 
-        function getOfficialTargetDC() {
-            if (officialDcSelection === '__manual__') {
-                return String(document.getElementById('officialTargetDC')?.value || '').trim().toUpperCase();
-            }
-            return officialDcSelection || '';
+        function getOfficialQuotaRows() {
+            const list = document.getElementById('officialQuotaRows');
+            if (!list) return [];
+            const rows = Array.from(list.querySelectorAll('.official-quota-row')).map((row) => ({
+                dc: row.querySelector('.official-quota-dc')?.value || '',
+                count: row.querySelector('.official-quota-count')?.value || '',
+            }));
+            return normalizeOfficialQuotaRows(rows);
         }
 
-        function isOfficialDcFromLibrary() {
-            return !!officialDcSelection && officialDcSelection !== '__manual__';
+        function applyOfficialQuotaConfig(quotas, legacyDC, legacyStop) {
+            let rows = Array.isArray(quotas) ? normalizeOfficialQuotaRows(quotas) : [];
+            if (!rows.length && String(legacyDC || '').trim()) {
+                // 旧配置迁移：offdc + offstop 转成一行配额（A10）
+                rows = migrateLegacyOfficialQuota(legacyDC, legacyStop);
+            }
+            renderOfficialQuotaRows(rows);
         }
 
         function startDcLibraryScan() {
@@ -3162,11 +3199,16 @@
             const delay = parseInt(document.getElementById('officialDelay').value) || 0;
             const officialSpeedConfig = syncOfficialSpeedConfigState();
             const autoSpeed = String(document.getElementById('officialAutoSpeed')?.value || 'off').toLowerCase() === 'on';
-            const stopCountRaw = document.getElementById('officialStopCount')?.value?.trim() || '';
-            const parsedStopCount = stopCountRaw === '' ? 20 : parseInt(stopCountRaw, 10);
-            const officialStopCount = Number.isFinite(parsedStopCount) && parsedStopCount >= 0 ? parsedStopCount : 20;
-            officialSpeedEnabledForResults = autoSpeed && officialSpeedConfig.speedLimit > 0;
+            const dcQuotas = getOfficialQuotaRows();
+            const quotaError = validateOfficialQuotaRows(dcQuotas);
+            if (quotaError) {
+                showNoticeCard(quotaError);
+                return;
+            }
+            const quotaActive = dcQuotas.length > 0;
+            officialSpeedEnabledForResults = autoSpeed && (quotaActive || officialSpeedConfig.speedLimit > 0);
             officialAutoSpeedPending = autoSpeed;
+            officialQuotaPending = quotaActive;
             officialAutoStage = autoSpeed ? 'scan' : '';
             officialBatchSpeedRunning = false;
             officialContinueSpeedUnlocked = false;
@@ -3201,9 +3243,10 @@
             if (!wsSend({ type: 'start_task', data: {
                 ipType, threads, port, delay, scanMode: getScanMode(),
                 autoSpeed: autoSpeed,
-                officialTargetDC: getOfficialTargetDC(),
-                officialDcFromLibrary: isOfficialDcFromLibrary(),
-                officialStopCount: officialStopCount,
+                officialDCQuota: dcQuotas,
+                officialTargetDC: '',
+                officialDcFromLibrary: false,
+                officialStopCount: 0,
                 officialSpeedPort: officialSpeedConfig.port,
                 officialSpeedURL: officialSpeedConfig.url,
                 officialSpeedMin: officialSpeedConfig.speedMin,
@@ -3211,6 +3254,7 @@
                 r2AutoUpload: isR2AutoUploadSelected('officialAutoUploadAccount'),
             } })) {
                 officialAutoSpeedPending = false;
+                officialQuotaPending = false;
                 officialAutoStage = '';
                 finishRunningTask('✨ 开始扫描与测试');
                 showNoticeCard('连接未就绪，请等待重连后再试');
@@ -5025,14 +5069,15 @@
                     break;
                 case 'scan_complete_wait_dc':
                     const wasStoppingScan = isStoppingTask;
-                    // 自动测速流水线由服务端在任务内继续执行，保持运行态等后续阶段
-                    if (!officialAutoSpeedPending) {
+                    // 自动测速流水线由服务端在任务内继续执行，保持运行态等后续阶段；
+                    // 配额模式同样由服务端自动执行全部配置 DC 的详细测试。
+                    if (!officialAutoSpeedPending && !officialQuotaPending) {
                         finishRunningTask('✨ 重新开始扫描');
                     }
                     if (currentMode === 'official') {
                         sortAndRenderScanResults();
-                        showDCSelection(msg.data);
-                        if (!wasStoppingScan && !officialAutoSpeedPending) {
+                        showDCSelection(msg.data, officialQuotaPending);
+                        if (!wasStoppingScan && !officialAutoSpeedPending && !officialQuotaPending) {
                             completeProgressWithCurrentCount('扫描完成，选择数据中心');
                         }
                     }
@@ -5438,7 +5483,6 @@
             { group: '扫描参数（官方优选）', tab: 'official', fields: [
                 { id: 'officialThreads', label: '并发数量' },
                 { id: 'officialDelay', label: '扫描合格延迟' },
-                { id: 'officialStopCount', label: '提前结束数量' },
             ] },
             { group: '扫描参数（非标优选）', tab: 'nsb', fields: [
                 { id: 'nsbSourceUrl', label: '订阅源', requiredNote: '未配置订阅源，非标模式无法启动' },
